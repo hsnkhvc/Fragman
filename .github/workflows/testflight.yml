@@ -50,7 +50,26 @@ jobs:
         if: steps.check.outputs.ready == 'true'
         run: |
           mkdir -p "$HOME/private_keys"
-          printf '%s\n' "$ASC_PRIVATE_KEY" | tr -d '\r' > "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          # iPad'den yapıştırırken satır sonları kaybolabiliyor: anahtarı her durumda
+          # düzgün PEM biçimine getir (başlık/son satır + 64 karakterlik satırlar).
+          BODY=$(printf '%s' "$ASC_PRIVATE_KEY" \
+            | sed -e 's/-----BEGIN PRIVATE KEY-----//g' -e 's/-----END PRIVATE KEY-----//g' \
+            | tr -cd 'A-Za-z0-9+/=')
+          {
+            echo "-----BEGIN PRIVATE KEY-----"
+            printf '%s' "$BODY" | fold -w 64
+            echo
+            echo "-----END PRIVATE KEY-----"
+          } > "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          echo "Anahtar gövdesi uzunluğu: ${#BODY} karakter (genelde ~200)"
+          if ! printf '%s' "$BODY" | base64 -D > /dev/null 2>&1; then
+            echo "::error::ASC_PRIVATE_KEY geçerli bir .p8 anahtarı gibi görünmüyor."
+            exit 1
+          fi
+          if ! openssl pkey -in "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8" -noout 2>/dev/null; then
+            echo "::error::ASC_PRIVATE_KEY okunamadı. .p8 dosyasının tüm metnini (BEGIN/END dahil) yeniden yapıştırın."
+            exit 1
+          fi
           echo "KEY_PATH=$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8" >> "$GITHUB_ENV"
 
       - name: Ekip kimliği ve build numarası
