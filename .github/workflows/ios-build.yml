@@ -1,0 +1,43 @@
+name: iOS derleme kontrolü
+
+on:
+  push:
+    paths:
+      - "Fragman.swiftpm/**"
+      - ".github/workflows/ios-build.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode sürümü
+        run: |
+          ls /Applications | grep -i xcode || true
+          LATEST=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$LATEST"
+          xcodebuild -version
+
+      - name: Şemaları listele
+        working-directory: Fragman.swiftpm
+        run: xcodebuild -list
+
+      - name: iOS Simülatör için derle
+        working-directory: Fragman.swiftpm
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -scheme Fragman \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee build.log | grep -E "error:|warning: .*(deprecated|never)|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+
+      - name: Hataları özetle
+        if: failure()
+        working-directory: Fragman.swiftpm
+        run: grep -E "error:" build.log | sort -u | head -80 || true
