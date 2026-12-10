@@ -1,0 +1,130 @@
+name: TestFlight'a otomatik yükleme
+
+# Uygulama kodu her değiştiğinde bulutta derler, imzalar ve TestFlight'a yükler.
+# Gerekli gizli anahtarlar (Settings → Secrets and variables → Actions):
+#   APPLE_TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY
+# Anahtarlar yoksa iş hata vermeden atlanır.
+
+on:
+  push:
+    branches: [claude/youthful-hypatia-gzyolg]
+    paths:
+      - "Fragman.swiftpm/**"
+      - ".github/workflows/testflight.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+    steps:
+      - name: Anahtarlar eklenmiş mi?
+        id: check
+        run: |
+          if [ -z "$TEAM_ID" ] || [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ] || [ -z "$ASC_PRIVATE_KEY" ]; then
+            echo "::warning::TestFlight anahtarları eklenmemiş; yükleme atlandı."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ready == 'true'
+
+      - name: Xcode seç
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          xcodebuild -version
+
+      - name: API anahtarını yerleştir
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          mkdir -p "$HOME/private_keys"
+          printf '%s\n' "$ASC_PRIVATE_KEY" | tr -d '\r' > "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          echo "KEY_PATH=$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8" >> "$GITHUB_ENV"
+
+      - name: Ekip kimliği ve build numarası
+        if: steps.check.outputs.ready == 'true'
+        working-directory: Fragman.swiftpm
+        run: |
+          # Elle yüklenen build'lerle çakışmasın diye 100'den başlar.
+          BUILD=$((100 + GITHUB_RUN_NUMBER))
+          perl -pi -e "s/bundleVersion: \"\d+\"/bundleVersion: \"$BUILD\"/" Package.swift
+          perl -pi -e "s/(bundleIdentifier: \"[^\"]+\",)/\$1\n            teamIdentifier: \"$TEAM_ID\",/" Package.swift
+          grep -nE "bundleIdentifier|teamIdentifier|bundleVersion" Package.swift
+          echo "Build numarası: $BUILD"
+
+      - name: Arşivle (imzalı)
+        if: steps.check.outputs.ready == 'true'
+        working-directory: Fragman.swiftpm
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -scheme Fragman \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Fragman.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            CODE_SIGN_STYLE=Automatic \
+            2>&1 | tee archive.log | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
+          grep -q "ARCHIVE SUCCEEDED" archive.log
+
+      - name: Şifreleme beyanı (her build'de soru sorulmasın)
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          APP=$(find "$RUNNER_TEMP/Fragman.xcarchive/Products/Applications" -name "*.app" -maxdepth 1 | head -1)
+          /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" "$APP/Info.plist" \
+            || /usr/libexec/PlistBuddy -c "Set :ITSAppUsesNonExemptEncryption false" "$APP/Info.plist"
+
+      - name: TestFlight'a yükle
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>${TEAM_ID}</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>uploadSymbols</key><true/>
+          </dict>
+          </plist>
+          EOF
+          set -o pipefail
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Fragman.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            2>&1 | tee export.log | grep -E "error|Upload succeeded|EXPORT (SUCCEEDED|FAILED)" || true
+          grep -qE "EXPORT SUCCEEDED|Upload succeeded" export.log
+
+      - name: Hata ayrıntıları
+        if: failure()
+        run: |
+          for f in Fragman.swiftpm/archive.log export.log; do
+            [ -f "$f" ] && { echo "== $f"; grep -iE "error|fail" "$f" | sort -u | head -60; }
+          done
+          true
+
+      - name: Anahtarı sil
+        if: always()
+        run: rm -rf "$HOME/private_keys"
