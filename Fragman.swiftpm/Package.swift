@@ -19,7 +19,7 @@ let package = Package(
             bundleIdentifier: "com.fragman.hayatimin-fragmani",
             displayVersion: "1.0",
             bundleVersion: "1",
-            appIcon: .placeholder(icon: .movieReel),
+            appIcon: .asset("AppIcon"),
             accentColor: .presetColor(.orange),
             supportedDeviceFamilies: [
                 .pad,
@@ -30,7 +30,11 @@ let package = Package(
                 .landscapeRight,
                 .landscapeLeft,
                 .portraitUpsideDown(.when(deviceFamilies: [.pad]))
-            ]
+            ],
+            capabilities: [
+                .photoLibraryAdd(purposeString: "Oluşturduğun fragmanı Fotoğraflar'a kaydedebilmek için.")
+            ],
+            appCategory: .photography
         )
     ],
     targets: [

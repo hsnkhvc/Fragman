@@ -37,6 +37,15 @@ jobs:
             2>&1 | tee build.log | grep -E "error:|warning: .*(deprecated|never)|BUILD (SUCCEEDED|FAILED)" || true
           grep -q "BUILD SUCCEEDED" build.log
 
+      - name: Uygulama paketini kontrol et
+        working-directory: Fragman.swiftpm
+        run: |
+          APP=$(find build/Build/Products -name "*.app" -maxdepth 3 | head -1)
+          echo "Uygulama: $APP"
+          plutil -p "$APP/Info.plist" | grep -E "CFBundleDisplayName|CFBundleIdentifier|CFBundleIcons|NSPhotoLibraryAddUsageDescription|UISupportedInterfaceOrientations" || true
+          plutil -p "$APP/Info.plist" | grep -q NSPhotoLibraryAddUsageDescription
+          ls "$APP" | grep -iE "AppIcon|Assets.car"
+
       - name: Hataları özetle
         if: failure()
         working-directory: Fragman.swiftpm
