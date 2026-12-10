@@ -4,12 +4,18 @@ import SwiftUI
 struct FragmanApp: App {
     @State private var store = ProjectStore()
     @State private var shop = StoreManager()
+    @State private var renderer = RenderCoordinator()
+
+    init() {
+        AppActivity.startObserving()
+    }
 
     var body: some Scene {
         WindowGroup {
             HomeView()
                 .environment(store)
                 .environment(shop)
+                .environment(renderer)
                 .preferredColorScheme(.dark)
                 .tint(Theme.gold)
         }

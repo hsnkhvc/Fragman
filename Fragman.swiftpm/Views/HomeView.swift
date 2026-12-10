@@ -103,13 +103,23 @@ struct HomeView: View {
 
 private struct ProjectCard: View {
     let project: TrailerProject
+    @Environment(RenderCoordinator.self) private var renderer
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ThumbView(url: project.coverThumbURL, cornerRadius: 14)
                 .aspectRatio(3 / 4, contentMode: .fit)
                 .overlay(alignment: .topTrailing) {
-                    if project.outputURL != nil {
+                    if let progress = renderer.progress(for: project.id) {
+                        Text("Oluşturuluyor %\(Int(progress * 100))")
+                            .font(.caption2.weight(.bold))
+                            .monospacedDigit()
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Theme.gold, in: Capsule())
+                            .foregroundStyle(.black)
+                            .padding(8)
+                    } else if project.outputURL != nil {
                         Image(systemName: "play.circle.fill")
                             .font(.title2)
                             .padding(8)

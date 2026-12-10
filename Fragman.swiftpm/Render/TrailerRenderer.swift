@@ -25,7 +25,10 @@ enum RenderError: LocalizedError {
 /// Akış: ScriptWriter → kareler (Core Image + AVAssetWriter) → müzik (ScoreSynth
 /// veya kullanıcının dosyası) → birleştirme (AVAssetExportSession).
 final class TrailerRenderer {
-    private let ciContext = CIContext(options: [.cacheIntermediates: false])
+    private let gpuContext = CIContext(options: [.cacheIntermediates: false])
+    /// Arka planda iOS GPU'ya izin vermez; o sırada kareler CPU ile (daha yavaş) çizilir.
+    private lazy var cpuContext = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
+    private var ciContext: CIContext { AppActivity.isInBackground ? cpuContext : gpuContext }
     private let fps: Int32 = 30
 
     /// Fragmanı üretir ve çıktı dosyasının adını döndürür (proje klasörü içinde).

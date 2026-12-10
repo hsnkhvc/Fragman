@@ -7,39 +7,33 @@ struct RenderStepView: View {
 
     @Environment(ProjectStore.self) private var store
     @Environment(StoreManager.self) private var shop
+    @Environment(RenderCoordinator.self) private var renderer
 
-    private enum Phase: Equatable {
-        case idle
-        case rendering
-        case finished(URL)
-        case failed(String)
-    }
-
-    @State private var phase: Phase = .idle
-    @State private var progress = 0.0
     @State private var player: AVPlayer?
-    @State private var attempt = 0
+
+    private var status: RenderCoordinator.Status? { renderer.status(for: draft.id) }
 
     var body: some View {
         VStack(spacing: 24) {
-            switch phase {
-            case .idle, .rendering:
+            switch status {
+            case nil, .rendering?:
                 renderingView
-            case .finished(let url):
+            case .finished(let url)?:
                 finishedView(url)
-            case .failed(let message):
+            case .failed(let message)?:
                 failedView(message)
             }
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background.ignoresSafeArea())
-        .navigationBarBackButtonHidden(phase == .rendering)
-        .task(id: attempt) {
-            await render()
+        .onAppear {
+            if status == nil { start() }
         }
         .onDisappear { player?.pause() }
     }
+
+    private var progress: Double { renderer.progress(for: draft.id) ?? 0 }
 
     private var renderingView: some View {
         VStack(spacing: 28) {
@@ -61,12 +55,16 @@ struct RenderStepView: View {
             VStack(spacing: 8) {
                 Text(stageText)
                     .font(Theme.serif(22, weight: .semibold))
-                Text("Uygulamayı açık tut. Bu işlem cihazında, internetsiz yapılır.")
+                Text("Fragman telefonunda, internetsiz üretiliyor. Ekrandan çıkabilirsin; iş arka planda devam eder ve bitince Fragmanlarım'da görünür.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
             Spacer()
+            Button("Arka planda devam etsin") {
+                done()
+            }
+            .font(.headline)
         }
     }
 
@@ -103,6 +101,7 @@ struct RenderStepView: View {
             }
             Button("Bitti") {
                 player?.pause()
+                renderer.clear(draft.id)
                 done()
             }
             .font(.headline)
@@ -122,44 +121,33 @@ struct RenderStepView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             PrimaryButton(title: "Tekrar Dene", systemImage: "arrow.clockwise") {
-                phase = .idle
-                attempt += 1
+                renderer.clear(draft.id)
+                start()
             }
             Spacer()
         }
     }
 
     @MainActor
-    private func render() async {
-        guard phase == .idle else { return }
-        phase = .rendering
-        progress = 0
-
+    private func start() {
         // Premium değilse ve kullanılmamış hak varsa, bu fragman için harcanır.
-        var removeWatermark = shop.isPremium
-        if !removeWatermark, shop.trailerCredits > 0 {
-            removeWatermark = true
-        }
-
+        let premium = shop.isPremium
+        let useCredit = !premium && shop.trailerCredits > 0
         let project = draft
-        let previousOutput = draft.outputURL
-        let renderer = TrailerRenderer()
-        do {
-            let outputName = try await renderer.render(project: project, watermark: !removeWatermark) { value in
-                Task { @MainActor in progress = value }
+        let store = store
+        let shop = shop
+        let draftBinding = $draft
+
+        renderer.start(project: project, watermark: !(premium || useCredit)) { outputName in
+            if useCredit { _ = shop.consumeTrailerCredit() }
+            // Ekran kapanmış olabilir: en güncel kaydı mağazadan al.
+            var saved = store.projects.first { $0.id == project.id } ?? project
+            if let old = saved.outputURL, old.lastPathComponent != outputName {
+                try? FileManager.default.removeItem(at: old)
             }
-            if !shop.isPremium && removeWatermark {
-                _ = shop.consumeTrailerCredit()
-            }
-            if let previousOutput { try? FileManager.default.removeItem(at: previousOutput) }
-            draft.outputFileName = outputName
-            store.save(draft)
-            let url = ProjectPaths.file(outputName, in: project.id)
-            phase = .finished(url)
-        } catch is CancellationError {
-            phase = .idle
-        } catch {
-            phase = .failed(error.localizedDescription)
+            saved.outputFileName = outputName
+            store.save(saved)
+            draftBinding.wrappedValue.outputFileName = outputName
         }
     }
 }

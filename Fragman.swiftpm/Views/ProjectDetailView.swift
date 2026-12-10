@@ -5,6 +5,7 @@ struct ProjectDetailView: View {
     let projectID: UUID
 
     @Environment(ProjectStore.self) private var store
+    @Environment(RenderCoordinator.self) private var renderer
     @Environment(\.dismiss) private var dismiss
     @State private var editing = false
     @State private var confirmDelete = false
@@ -44,6 +45,15 @@ struct ProjectDetailView: View {
                             if player == nil { player = AVPlayer(url: url) }
                         }
                         .onDisappear { player?.pause() }
+                } else if let progress = renderer.progress(for: project.id) {
+                    VStack(spacing: 12) {
+                        ProgressView(value: progress)
+                            .tint(Theme.gold)
+                        Text("Fragman oluşturuluyor… %\(Int(progress * 100))")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(height: 280)
                 } else {
                     ContentUnavailableView {
                         Label("Henüz oluşturulmadı", systemImage: "film.stack")
@@ -75,6 +85,7 @@ struct ProjectDetailView: View {
 
                 Button {
                     player?.pause()
+                    renderer.clear(project.id)
                     editing = true
                 } label: {
                     Label("Düzenle ve Yeniden Oluştur", systemImage: "slider.horizontal.3")

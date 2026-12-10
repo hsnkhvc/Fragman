@@ -97,6 +97,23 @@ struct StoryAnswers: Codable, Hashable {
     var lesson = ""
 }
 
+// MARK: - Yapay zekâ senaryosu
+
+/// server/ klasöründeki servisin döndürdüğü JSON ile birebir aynı alanlar.
+struct AIScript: Codable, Hashable {
+    var openingLine: String
+    var placeLine: String
+    var castLine: String
+    var turnLine: String
+    var lessonIntro: String
+    var lessonQuote: String
+    var openingSubtitle: String
+    var turningSubtitle: String
+    var happiestSubtitle: String
+    var finalTagline: String
+    var titleSuggestions: [String]
+}
+
 // MARK: - Görsel stil
 
 enum TrailerTemplate: String, Codable, CaseIterable, Identifiable {
@@ -222,6 +239,8 @@ struct TrailerProject: Identifiable, Codable, Hashable {
     /// Kullanıcının kendi seçtiği müzik dosyası (proje klasöründe). nil ise müzik otomatik bestelenir.
     var musicFileName: String?
     var outputFileName: String?
+    /// Yapay zekânın yazdığı (ve kullanıcının düzenleyebildiği) fragman metni. nil ise yerleşik metin kullanılır.
+    var aiScript: AIScript?
 
     var displayTitle: String {
         let t = answers.movieTitle.trimmed
