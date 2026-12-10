@@ -76,7 +76,7 @@ da iş sürer, bitince fragman "Fragmanlarım"da belirir.
   de işin bitmesine izin verir. Bunun için Info.plist'e şu anahtar eklenmelidir:
   ```xml
   <key>BGTaskSchedulerPermittedIdentifiers</key>
-  <array><string>com.fragman.hayatimin-fragmani.render.*</string></array>
+  <array><string>com.hsnkhvc.fragman.render.*</string></array>
   ```
   `.swiftpm` paketleri Info.plist'i doğrudan düzenlemeye izin vermediğinden bu adım, proje bir Xcode
   projesine taşındığında yapılmalıdır. Anahtar yokken uygulama çökmeden aşağıdaki yönteme döner.

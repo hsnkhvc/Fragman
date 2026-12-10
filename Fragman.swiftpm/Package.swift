@@ -16,7 +16,7 @@ let package = Package(
         .iOSApplication(
             name: "Fragman",
             targets: ["AppModule"],
-            bundleIdentifier: "com.fragman.hayatimin-fragmani",
+            bundleIdentifier: "com.hsnkhvc.fragman",
             displayVersion: "1.0",
             bundleVersion: "1",
             appIcon: .asset("AppIcon"),
