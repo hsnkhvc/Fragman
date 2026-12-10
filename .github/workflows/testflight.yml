@@ -83,21 +83,21 @@ jobs:
           grep -nE "bundleIdentifier|teamIdentifier|bundleVersion" Package.swift
           echo "Build numarası: $BUILD"
 
-      - name: Arşivle (imzalı)
+      - name: Arşivle (imzasız; imza yüklemede atılır)
         if: steps.check.outputs.ready == 'true'
         working-directory: Fragman.swiftpm
         run: |
+          # Her bulut makinesi için geliştirme sertifikası oluşturmamak adına arşiv imzasız
+          # yapılır; bir sonraki adım Apple'ın bulutta yönettiği dağıtım sertifikasıyla imzalar.
           set -o pipefail
           xcodebuild archive \
             -scheme Fragman \
             -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/Fragman.xcarchive" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$KEY_PATH" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             DEVELOPMENT_TEAM="$TEAM_ID" \
-            CODE_SIGN_STYLE=Automatic \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             2>&1 | tee archive.log | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
           grep -q "ARCHIVE SUCCEEDED" archive.log
 
