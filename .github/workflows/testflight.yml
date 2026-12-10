@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   upload:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 45
     env:
       TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
