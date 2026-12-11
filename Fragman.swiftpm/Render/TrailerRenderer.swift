@@ -34,39 +34,52 @@ final class TrailerRenderer {
     /// Fragmanı üretir ve çıktı dosyasının adını döndürür (proje klasörü içinde).
     func render(project: TrailerProject, watermark: Bool,
                 progress: @escaping (Double) -> Void) async throws -> String {
-        let shots = ScriptWriter.makeShots(for: project)
+        // Kareleri puanla: en iyi kareler seçilir, kadraj yüzlere göre kurulur.
+        let analysis = await MediaAnalyzer.analyze(project: project) { p in progress(p * 0.08) }
+        try Task.checkCancellation()
+
+        let shots = ScriptWriter.makeShots(for: project, analysis: analysis)
         let directory = ProjectPaths.directory(project.id)
         let videoURL = directory.appendingPathComponent("render-video.mov")
         let scoreURL = directory.appendingPathComponent("render-score.caf")
+        let effectsURL = directory.appendingPathComponent("render-effects.caf")
         let outputName = "Fragman-\(Int(Date().timeIntervalSince1970)).mp4"
         let outputURL = directory.appendingPathComponent(outputName)
 
-        for url in [videoURL, scoreURL, outputURL] {
+        for url in [videoURL, scoreURL, effectsURL, outputURL] {
             try? FileManager.default.removeItem(at: url)
         }
         defer {
             try? FileManager.default.removeItem(at: videoURL)
             try? FileManager.default.removeItem(at: scoreURL)
+            try? FileManager.default.removeItem(at: effectsURL)
         }
 
         let size = project.format.size(for: project.quality)
         try await writeVideo(shots: shots, size: size, template: project.template,
                              format: project.format, watermark: watermark, to: videoURL) { p in
-            progress(p * 0.85)
+            progress(0.08 + p * 0.77)
         }
         try Task.checkCancellation()
 
-        let audioURL: URL
-        if let music = project.musicFileName,
-           FileManager.default.fileExists(atPath: ProjectPaths.file(music, in: project.id).path) {
-            audioURL = ProjectPaths.file(music, in: project.id)
+        let music: URL
+        var effects: URL?
+        let userSong = project.musicFileName.map { ProjectPaths.file($0, in: project.id) }
+        if let userSong, FileManager.default.fileExists(atPath: userSong.path) {
+            music = userSong
+            // Kullanıcının şarkısının üstüne de vuruşlar ve gerilim sesi gelsin.
+            if (try? ScoreSynth.write(shots: shots, template: project.template, to: effectsURL,
+                                      effectsOnly: true)) != nil {
+                effects = effectsURL
+            }
         } else {
             try ScoreSynth.write(shots: shots, template: project.template, to: scoreURL)
-            audioURL = scoreURL
+            music = scoreURL
         }
         progress(0.9)
 
-        try await Muxer.combine(video: videoURL, audio: audioURL, to: outputURL)
+        try await Muxer.combine(video: videoURL, music: music, effects: effects,
+                                plan: AudioPlan(shots: shots), to: outputURL)
         progress(1)
         return outputName
     }
@@ -76,8 +89,8 @@ final class TrailerRenderer {
     private enum Prepared {
         case black
         case title(CIImage)
-        case still(CIImage)
-        case video(VideoFrameSource)
+        case still(CIImage, focus: CGPoint?)
+        case video(VideoFrameSource, focus: CGPoint?)
     }
 
     private func writeVideo(shots: [Shot], size: CGSize, template: TrailerTemplate, format: TrailerFormat,
@@ -189,10 +202,10 @@ final class TrailerRenderer {
         case .photo(let url):
             let maxPixel = max(size.width, size.height) * 1.6
             guard let image = ImageLoader.downsampled(url: url, maxPixel: maxPixel) else { return .black }
-            return .still(CIImage(cgImage: image))
+            return .still(CIImage(cgImage: image), focus: shot.focus)
         case .video(let url, let start):
             let source = try await VideoFrameSource.make(url: url, start: start, duration: shot.duration)
-            return .video(source)
+            return .video(source, focus: shot.focus)
         }
     }
 
@@ -211,24 +224,30 @@ final class TrailerRenderer {
                 .translatedBy(x: -center.x, y: -center.y)
             return card.transformed(by: transform).composited(over: black)
 
-        case .still(let image):
+        case .still(let image, let focus):
             // Ken Burns: dönüşümlü yakınlaşma/uzaklaşma ve yavaş kaydırma.
+            // Yüz/odak bulunduysa kadraj ona kilitlenir; yakınlaşma yüze doğru olur.
             let e = ease(p)
             let zoomIn = shotIndex % 2 == 0
             let zoom = zoomIn ? 1.04 + 0.12 * e : 1.16 - 0.12 * e
             let direction: CGFloat = shotIndex % 3 == 0 ? 1 : -1
             let pan = CGPoint(x: direction * (-0.5 + e), y: shotIndex % 4 == 1 ? (0.4 - 0.8 * e) : 0)
-            let framed = aspectFill(image, canvas: canvas, zoom: zoom, pan: pan)
+            let framed = aspectFill(image, canvas: canvas, zoom: zoom, pan: pan, focus: focus, focusAmount: 0.8)
             return look.grade(framed, frame: frame)
 
-        case .video(let source):
+        case .video(let source, let focus):
             guard let image = source.frame(at: local) else { return black }
-            let framed = aspectFill(image, canvas: canvas, zoom: 1 + 0.04 * p, pan: .zero)
+            let framed = aspectFill(image, canvas: canvas, zoom: 1 + 0.04 * p, pan: .zero,
+                                    focus: focus, focusAmount: 1)
             return look.grade(framed, frame: frame)
         }
     }
 
-    private func aspectFill(_ image: CIImage, canvas: CGRect, zoom: CGFloat, pan: CGPoint) -> CIImage {
+    /// - Parameters:
+    ///   - focus: Kadraj ortasına gelmesi istenen nokta (0…1, sol-alt köşe 0,0).
+    ///   - focusAmount: 0 = sadece `pan`, 1 = tam odak. Görüntü kenarı hiçbir zaman kadraja girmez.
+    private func aspectFill(_ image: CIImage, canvas: CGRect, zoom: CGFloat, pan: CGPoint,
+                            focus: CGPoint? = nil, focusAmount: CGFloat = 0) -> CIImage {
         let e = image.extent
         guard e.width > 0, e.height > 0 else { return image }
         let scale = max(canvas.width / e.width, canvas.height / e.height) * zoom
@@ -236,8 +255,14 @@ final class TrailerRenderer {
         let h = e.height * scale
         let extraX = w - canvas.width
         let extraY = h - canvas.height
-        let tx = -extraX / 2 + pan.x * extraX / 2
-        let ty = -extraY / 2 + pan.y * extraY / 2
+        var tx = -extraX / 2 + pan.x * extraX / 2
+        var ty = -extraY / 2 + pan.y * extraY / 2
+        if let focus, focusAmount > 0 {
+            let fx = min(0, max(-extraX, canvas.width / 2 - focus.x * w))
+            let fy = min(0, max(-extraY, canvas.height / 2 - focus.y * h))
+            tx += (fx - tx) * focusAmount
+            ty += (fy - ty) * focusAmount
+        }
         return image
             .transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
             .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
@@ -441,11 +466,85 @@ final class VideoFrameSource {
 
 // MARK: - Ses + görüntü birleştirme
 
+/// Ses kurgusu: videoların kendi sesleri, müziğin kısılacağı ve susacağı anlar.
+struct AudioPlan {
+    struct Clip {
+        var url: URL
+        var sourceStart: Double
+        var at: Double
+        var duration: Double
+        var volume: Float
+    }
+
+    struct Span {
+        var start: Double
+        var end: Double
+    }
+
+    var clips: [Clip] = []
+    /// Videonun kendi sesi öne çıkar, müzik kısılır.
+    var ducks: [Span] = []
+    /// Müzik tamamen susar (film adından önceki nefes).
+    var silences: [Span] = []
+
+    init(shots: [Shot]) {
+        var t = 0.0
+        for shot in shots {
+            // Çok kısa (final kurgusu) kliplerin sesi kesik kesik duyulur; onlar sessiz kalır.
+            if case .video(let url, let start) = shot.content, shot.duration >= 1.0 || shot.soundMoment {
+                clips.append(Clip(url: url, sourceStart: start, at: t, duration: shot.duration,
+                                  volume: shot.soundMoment ? 1.0 : 0.15))
+                if shot.soundMoment { ducks.append(Span(start: t, end: t + shot.duration)) }
+            }
+            if shot.silence { silences.append(Span(start: t, end: t + shot.duration)) }
+            t += shot.duration
+        }
+    }
+}
+
+/// Zaman içinde ses seviyesi; AVAudioMix rampalarına dönüştürülür.
+private struct VolumeEnvelope {
+    private var points: [(time: Double, volume: Float)]
+
+    init(initial: Float) {
+        points = [(0, initial)]
+    }
+
+    /// `start`…`end` arası `level` seviyesine iner, `ramp` süresinde geçiş yapar, sonra `base`e döner.
+    mutating func dip(start: Double, end: Double, level: Float, ramp: Double, base: Float = 1) {
+        guard end > start else { return }
+        points += [(max(0, start - ramp), base), (start, level), (end, level), (end + ramp, base)]
+    }
+
+    mutating func fadeOut(endingAt end: Double, length: Double) {
+        guard end > length else { return }
+        points += [(end - length, 1), (end, 0)]
+    }
+
+    func parameters(for track: AVCompositionTrack) -> AVMutableAudioMixInputParameters {
+        let params = AVMutableAudioMixInputParameters(track: track)
+        var cleaned: [(time: Double, volume: Float)] = []
+        for point in points.sorted(by: { $0.time < $1.time }) {
+            if let last = cleaned.last, point.time <= last.time + 0.001 { continue }
+            cleaned.append(point)
+        }
+        for (a, b) in zip(cleaned, cleaned.dropFirst()) {
+            let range = CMTimeRange(start: CMTime(seconds: a.time, preferredTimescale: 600),
+                                    end: CMTime(seconds: b.time, preferredTimescale: 600))
+            params.setVolumeRamp(fromStartVolume: a.volume, toEndVolume: b.volume, timeRange: range)
+        }
+        return params
+    }
+}
+
 enum Muxer {
-    static func combine(video: URL, audio: URL, to output: URL) async throws {
+    /// - Parameters:
+    ///   - music: Otomatik müzik ya da kullanıcının şarkısı.
+    ///   - effects: Şarkının üstüne eklenecek vuruşlar/gerilim sesi (sadece kullanıcı şarkısında).
+    ///   - plan: Videoların kendi sesleri ve müziğin kısılacağı/susacağı anlar.
+    static func combine(video: URL, music: URL, effects: URL?, plan: AudioPlan, to output: URL) async throws {
         let composition = AVMutableComposition()
         let videoAsset = AVURLAsset(url: video)
-        let audioAsset = AVURLAsset(url: audio)
 
         let duration = try await videoAsset.load(.duration)
         guard
@@ -455,23 +554,72 @@ enum Muxer {
         else { throw RenderError.noVideoTrack }
         try compVideo.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: videoTrack, at: .zero)
 
-        let audioMix = AVMutableAudioMix()
-        if let audioTrack = try await audioAsset.loadTracks(withMediaType: .audio).first,
-           let compAudio = composition.addMutableTrack(withMediaType: .audio,
-                                                       preferredTrackID: kCMPersistentTrackID_Invalid) {
-            let audioDuration = try await audioAsset.load(.duration)
-            let length = CMTimeMinimum(duration, audioDuration)
-            try compAudio.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: audioTrack, at: .zero)
+        var mixParams: [AVMutableAudioMixInputParameters] = []
 
-            // Kullanıcının şarkısı fragmanın sonunda yumuşakça kısılsın.
-            let fade = CMTime(seconds: 2.5, preferredTimescale: 600)
-            let params = AVMutableAudioMixInputParameters(track: compAudio)
-            if length > fade {
-                params.setVolumeRamp(fromStartVolume: 1, toEndVolume: 0,
-                                     timeRange: CMTimeRange(start: length - fade, duration: fade))
+        // 1. Müzik: ses anlarında kısılır, sessizlikte susar, sonda yumuşakça biter.
+        if let added = try await addAudio(music, to: composition, limit: duration) {
+            let (track, length) = added
+            var envelope = VolumeEnvelope(initial: 1)
+            for span in plan.ducks {
+                envelope.dip(start: span.start, end: span.end, level: 0.22, ramp: 0.3)
             }
-            audioMix.inputParameters = [params]
+            for span in plan.silences {
+                envelope.dip(start: span.start, end: span.end, level: 0, ramp: 0.04)
+            }
+            envelope.fadeOut(endingAt: length, length: 2.5)
+            mixParams.append(envelope.parameters(for: track))
         }
+
+        // 2. Kullanıcı şarkısının üstüne vuruşlar ve gerilim sesi.
+        if let effects, let added = try? await addAudio(effects, to: composition, limit: duration) {
+            let params = AVMutableAudioMixInputParameters(track: added.0)
+            params.setVolume(0.85, at: .zero)
+            mixParams.append(params)
+        }
+
+        // 3. Videoların kendi sesleri (kahkaha, konuşma, ortam sesi).
+        if !plan.clips.isEmpty,
+           let clipTrack = composition.addMutableTrack(withMediaType: .audio,
+                                                       preferredTrackID: kCMPersistentTrackID_Invalid) {
+            var envelope = VolumeEnvelope(initial: 0)
+            var cursor = CMTime.zero
+            var added = false
+            for clip in plan.clips {
+                let asset = AVURLAsset(url: clip.url)
+                guard
+                    let source = try? await asset.loadTracks(withMediaType: .audio).first,
+                    let assetDuration = try? await asset.load(.duration)
+                else { continue }
+                let sourceStart = CMTime(seconds: clip.sourceStart, preferredTimescale: 600)
+                let at = CMTimeMaximum(CMTime(seconds: clip.at, preferredTimescale: 600), cursor)
+                let length = CMTimeMinimum(CMTimeMinimum(CMTime(seconds: clip.duration, preferredTimescale: 600),
+                                                         assetDuration - sourceStart),
+                                           duration - at)
+                guard length.seconds > 0.2 else { continue }
+                do {
+                    if at > cursor {
+                        clipTrack.insertEmptyTimeRange(CMTimeRange(start: cursor, end: at))
+                    }
+                    try clipTrack.insertTimeRange(CMTimeRange(start: sourceStart, duration: length),
+                                                  of: source, at: at)
+                } catch {
+                    continue
+                }
+                cursor = at + length
+                added = true
+                let fade = min(0.08, length.seconds / 4)
+                envelope.dip(start: at.seconds + fade, end: at.seconds + length.seconds - fade,
+                             level: clip.volume, ramp: fade, base: 0)
+            }
+            if added {
+                mixParams.append(envelope.parameters(for: clipTrack))
+            } else {
+                composition.removeTrack(clipTrack)
+            }
+        }
+
+        let audioMix = AVMutableAudioMix()
+        audioMix.inputParameters = mixParams
 
         guard let exporter = AVAssetExportSession(asset: composition,
                                                   presetName: AVAssetExportPresetHighestQuality) else {
@@ -485,6 +633,20 @@ enum Muxer {
         guard exporter.status == .completed else {
             throw RenderError.exportFailed(exporter.error?.localizedDescription ?? "")
         }
+    }
+
+    /// Bir ses dosyasını baştan, en fazla `limit` kadar ekler. Ses yoksa nil.
+    private static func addAudio(_ url: URL, to composition: AVMutableComposition,
+                                 limit: CMTime) async throws -> (AVMutableCompositionTrack, Double)? {
+        let asset = AVURLAsset(url: url)
+        guard
+            let source = try await asset.loadTracks(withMediaType: .audio).first,
+            let track = composition.addMutableTrack(withMediaType: .audio,
+                                                    preferredTrackID: kCMPersistentTrackID_Invalid)
+        else { return nil }
+        let length = CMTimeMinimum(limit, try await asset.load(.duration))
+        try track.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: source, at: .zero)
+        return (track, length.seconds)
     }
 }
 
