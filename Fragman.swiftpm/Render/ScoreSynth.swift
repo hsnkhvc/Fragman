@@ -11,11 +11,20 @@ enum ScoreSynth {
     struct Style {
         /// MIDI nota numaraları.
         var chords: [[Int]]
-        var chordLength: Double
+        /// Her akor kaç vuruş sürer. Akor değişimleri vuruşa, dolayısıyla kesimlere denk gelir.
+        var chordBeats: Double
         var padLevel: Float
         var pulse: Bool
         var bpm: Double
         var hitRoot: Int
+
+        var beat: Double { 60 / bpm }
+        var chordLength: Double { chordBeats * beat }
+    }
+
+    /// Bir vuruşun süresi (saniye). ScriptWriter kesimleri bu ızgaraya hizalar.
+    static func beatLength(for template: TrailerTemplate) -> Double {
+        style(for: template).beat
     }
 
     static func style(for template: TrailerTemplate) -> Style {
@@ -23,23 +32,25 @@ enum ScoreSynth {
         case .nostalgia:
             // Am – F – C – G
             Style(chords: [[45, 57, 60, 64, 69], [41, 53, 57, 60, 65], [36, 48, 55, 60, 64], [43, 55, 59, 62, 67]],
-                  chordLength: 4.0, padLevel: 0.22, pulse: false, bpm: 70, hitRoot: 33)
+                  chordBeats: 4, padLevel: 0.22, pulse: false, bpm: 70, hitRoot: 33)
         case .romance:
             // Fmaj7 – Em7 – Dm7 – Cmaj7
             Style(chords: [[41, 53, 57, 60, 64], [40, 52, 55, 59, 62], [38, 50, 57, 60, 65], [36, 48, 55, 59, 64]],
-                  chordLength: 4.5, padLevel: 0.2, pulse: false, bpm: 64, hitRoot: 36)
+                  chordBeats: 4, padLevel: 0.2, pulse: false, bpm: 64, hitRoot: 36)
         case .epic:
             // Dm – Bb – F – C
             Style(chords: [[38, 50, 57, 62, 65], [34, 46, 53, 58, 62], [41, 53, 57, 60, 65], [36, 48, 55, 60, 64]],
-                  chordLength: 3.2, padLevel: 0.24, pulse: true, bpm: 90, hitRoot: 26)
+                  chordBeats: 4, padLevel: 0.24, pulse: true, bpm: 90, hitRoot: 26)
         case .noir:
             // Cm – Ab – Fm – G
             Style(chords: [[36, 48, 55, 60, 63], [32, 44, 51, 56, 60], [29, 41, 53, 56, 60], [31, 43, 55, 59, 62]],
-                  chordLength: 4.0, padLevel: 0.2, pulse: true, bpm: 72, hitRoot: 24)
+                  chordBeats: 4, padLevel: 0.2, pulse: true, bpm: 72, hitRoot: 24)
         }
     }
 
-    static func write(shots: [Shot], template: TrailerTemplate, to url: URL) throws {
+    /// - Parameter effectsOnly: Sadece vuruşlar ve gerilim sesi (kullanıcı kendi şarkısını seçtiğinde
+    ///   şarkının üstüne eklenir).
+    static func write(shots: [Shot], template: TrailerTemplate, to url: URL, effectsOnly: Bool = false) throws {
         var starts: [Double] = []
         var t = 0.0
         for shot in shots {
@@ -62,13 +73,24 @@ enum ScoreSynth {
         mix.clear()
 
         let score = Self.style(for: template)
-        mix.addPad(style: score, total: total)
-        if score.pulse {
-            mix.addPulse(from: total * 0.35, to: total - 7, bpm: score.bpm)
+        if !effectsOnly {
+            mix.addPad(style: score, total: total)
+            if score.pulse {
+                // Davul vuruş ızgarasından başlasın ki kesimlerle aynı anda çalsın.
+                let pulseStart = (total * 0.35 / score.beat).rounded(.up) * score.beat
+                mix.addPulse(from: pulseStart, to: total - 7, bpm: score.bpm)
+            }
         }
         for (index, shot) in shots.enumerated() {
             if shot.riser { mix.addRiser(endingAt: starts[index], length: 2.6) }
             if shot.hit { mix.addHit(at: starts[index], rootMidi: score.hitRoot) }
+        }
+        if !effectsOnly {
+            // Sinema salonu hissi için yankı (kuru sentez sesi "oyuncak" gibi duyulur).
+            mix.addReverb(wet: 0.2)
+        }
+        for (index, shot) in shots.enumerated() where shot.silence {
+            mix.silence(from: starts[index], to: starts[index] + shot.duration)
         }
         mix.master(total: total)
 
@@ -213,6 +235,72 @@ private struct Mix {
             let v = (lp * 0.9 + sin(phase) * 0.25) * amp * 0.35
             left[i] += Float(v)
             right[i] += Float(v * 0.9)
+        }
+    }
+
+    /// Bir aralığı tamamen susturur (kısa geçişlerle, tık sesi olmasın).
+    func silence(from start: Double, to end: Double) {
+        let i0 = index(start)
+        let i1 = index(end)
+        guard i0 < i1 else { return }
+        let fade = Int(0.03 * sampleRate)
+        for i in max(0, i0 - fade)..<min(count, i1 + fade) {
+            let g: Float
+            if i < i0 {
+                g = Float(i0 - i) / Float(fade)
+            } else if i >= i1 {
+                g = Float(i - i1) / Float(fade)
+            } else {
+                g = 0
+            }
+            left[i] *= g
+            right[i] *= g
+        }
+    }
+
+    /// Basit bir Schroeder yankısı: paralel tarak filtreler + seri all-pass filtreler.
+    /// Sol ve sağ kanal biraz farklı gecikmelerle işlenir, ses genişler.
+    func addReverb(wet: Float) {
+        let combsL = [1557, 1617, 1491, 1422], combsR = [1580, 1640, 1514, 1445]
+        let allpassL = [225, 556], allpassR = [248, 579]
+        Self.reverb(left, count: count, combs: combsL, allpasses: allpassL, wet: wet)
+        Self.reverb(right, count: count, combs: combsR, allpasses: allpassR, wet: wet)
+    }
+
+    private static func reverb(_ channel: UnsafeMutablePointer<Float>, count: Int,
+                               combs: [Int], allpasses: [Int], wet: Float) {
+        guard count > 0 else { return }
+        let feedback: Float = 0.82
+        let damp: Float = 0.3
+        var wetSignal = [Float](repeating: 0, count: count)
+        for delay in combs {
+            var buffer = [Float](repeating: 0, count: delay)
+            var position = 0
+            var filtered: Float = 0
+            for i in 0..<count {
+                let out = buffer[position]
+                filtered = out * (1 - damp) + filtered * damp
+                buffer[position] = channel[i] + filtered * feedback
+                wetSignal[i] += out
+                position += 1
+                if position == delay { position = 0 }
+            }
+        }
+        for delay in allpasses {
+            var buffer = [Float](repeating: 0, count: delay)
+            var position = 0
+            for i in 0..<count {
+                let delayed = buffer[position]
+                let input = wetSignal[i]
+                wetSignal[i] = delayed - input
+                buffer[position] = input + delayed * 0.5
+                position += 1
+                if position == delay { position = 0 }
+            }
+        }
+        let scale = wet / Float(combs.count)
+        for i in 0..<count {
+            channel[i] += wetSignal[i] * scale
         }
     }
 
